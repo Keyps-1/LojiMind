@@ -195,3 +195,31 @@ input[type=range]::-moz-range-thumb { width: 20px; height: 20px; border-radius: 
 .busy { position: fixed; inset: 0; z-index: 40; background: rgba(0,0,0,.55); display: grid; place-items: center; }
 .spinner { width: 40px; height: 40px; border: 3px solid rgba(255,255,255,.2); border-top-color: #fff; border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* Akıllı silme fırça katmanı */
+#brushLayer { position: absolute; pointer-events: none; }
+#viewport .tag.hint { color: var(--text); }
+
+/* Öneriler */
+.muted-note { color: var(--muted); font-size: 13px; margin: 6px 0; }
+.insights { background: var(--bg2); border-radius: 12px; padding: 4px 12px; margin: 6px 0 4px; }
+.insight { display: flex; align-items: center; gap: 8px; padding: 8px 0; font-size: 13px; border-bottom: 1px solid var(--line); }
+.insight:last-child { border-bottom: 0; }
+.insight .idot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex: 0 0 auto; }
+.insight.ok .idot { background: #3ddc6a; }
+.insight.warn .idot { background: #ffb02e; }
+.insight.info .idot { background: var(--accent2); }
+.insight .ilbl { color: var(--muted); flex: 0 0 auto; }
+.insight .ival { margin-left: auto; text-align: right; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+.isw { display: inline-block; width: 10px; height: 10px; border-radius: 50%; }
+.fixes { display: flex; flex-direction: column; gap: 6px; margin: 6px 0; }
+.fix { display: grid; grid-template-columns: 1fr auto; grid-template-rows: auto auto; column-gap: 10px; text-align: left; padding: 9px 12px; border-radius: 12px; background: var(--bg2); border: 1px solid transparent; }
+.fix .fx-main { display: flex; gap: 8px; align-items: baseline; font-size: 14px; }
+.fix .fx-val { color: var(--accent2); font-variant-numeric: tabular-nums; font-size: 13px; }
+.fix .fx-why { grid-column: 1; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.fix .fx-check { grid-column: 2; grid-row: 1 / span 2; align-self: center; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; background: var(--bg3); font-size: 15px; color: var(--muted); }
+.fix.on { border-color: var(--accent); }
+.fix.on .fx-check { background: var(--accent); color: #fff; }
+.presets.wide { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); }
+.preset .pdesc { font-size: 10px; line-height: 1.25; color: var(--muted); opacity: .8; }
+.preset .pname { font-size: 12px; }

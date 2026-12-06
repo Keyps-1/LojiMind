@@ -28,6 +28,7 @@ export function defaultSettings() {
     curve: { rgb: IDENTITY(), r: IDENTITY(), g: IDENTITY(), b: IDENTITY() },
     geo: { crop: { x: 0, y: 0, w: 1, h: 1 }, rot: 0, flipH: false, flipV: false, angle: 0, aspect: 'free' },
     masks: [],
+    removals: [],
   };
 }
 
@@ -36,7 +37,7 @@ export const clone = (o) => JSON.parse(JSON.stringify(o));
 // Geometri ve maskeler hariç "renk/ton" ayarlarını döndürür (kopyala/yapıştır ve hazır ayarlar için)
 export function adjustmentsOnly(s) {
   const c = clone(s);
-  delete c.geo; delete c.masks;
+  delete c.geo; delete c.masks; delete c.removals;
   return c;
 }
 
@@ -55,6 +56,7 @@ export function applyPreset(current, preset) {
   const out = defaultSettings();
   out.geo = clone(current.geo);
   out.masks = clone(current.masks);
+  out.removals = clone(current.removals || []);
   return deepMerge(out, preset);
 }
 
@@ -80,6 +82,7 @@ export function lerpSettings(a, b, t) {
   const out = walk(a, b, '');
   out.geo = clone(b.geo);
   out.masks = clone(b.masks);
+  out.removals = clone(b.removals || []);
   // ton açıları sarmalı ama küçük karışımlarda kabul edilebilir; hue değerini hedefinkine sabitle
   for (const k of ['shadows', 'midtones', 'highlights', 'global']) out.grade[k].h = b.grade[k].h;
   return out;

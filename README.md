@@ -8,6 +8,8 @@ Tüm işleme WebGL ile cihazın GPU'sunda yapılır; fotoğraflar hiçbir sunucu
 
 | Bölüm | İçerik |
 |---|---|
+| **Öneriler** | Fotoğraf analizi (parlaklık, kontrast, patlamış vurgular / gömülmüş gölgeler, beyaz dengesi kayması, doygunluk, baskın renkler, sahne algılama: gökyüzü, doğa, ten/portre, düşük ışık, pus, HDR) → gerekçeli **hızlı düzeltmeler** (tek dokunuşla ya da “Tümünü uygula”) ve bu fotoğrafa özel **önerilen görünümler** (Dengeli, Dramatik gökyüzü, Canlı doğa, Doğal portre, Gece aydınlatma, HDR, sinematik, pastel, fotoğrafa göre karıştırılmış S&B) |
+| **Akıllı Sil** | Nesneyi parmakla boyayın; alan çevresindeki doku ve renklerle otomatik doldurulur (çok ölçekli PatchMatch içerik duyarlı doldurma, Web Worker'da). Tahribatsızdır: geri alınabilir ve dışa aktarmada tam çözünürlükte yeniden hesaplanır |
 | **Kütüphane** | Çoklu fotoğraf içe aktarma, düzenlenmiş küçük resimler, toplu seçim → sil / ayarları yapıştır / sıfırla |
 | **Hazır Ayarlar** | 20 yerleşik ayar (Sinematik, Portre, Vintage, Siyah & Beyaz, Doğa, Şehir), canlı önizleme küçük resimleri, **Miktar** kaydırıcısı (%0–200), kendi ayarlarınızı kaydetme |
 | **Kırp** | Serbest / Orijinal / 1:1 / 4:5 / 5:4 / 3:2 / 2:3 / 16:9 / 9:16, 90° döndürme, yatay-dikey çevirme, ±45° düzeltme (otomatik doldurma) |
@@ -45,6 +47,9 @@ js/app.js             Kütüphane, düzenleyici, geçmiş, yakınlaştırma, dı
 js/renderer.js        WebGL işleme motoru (tek geçişli fragment shader)
 js/panels.js          Düzenleme panelleri
 js/settings.js        Ayar modeli, hazır ayarlar, otomatik ton
+js/analyze.js         Görüntü analizi ve akıllı öneriler
+js/heal.js            Akıllı silme: koordinat dönüşümü, maske, worker yönetimi
+js/inpaint-worker.js  Çok ölçekli PatchMatch içerik duyarlı doldurma
 js/crop.js            Kırpma katmanı
 js/masks.js           Maske katmanı
 js/curve.js           Monoton kübik ton eğrisi → LUT
@@ -54,7 +59,7 @@ sw.js                 Çevrimdışı önbellek (service worker)
 
 ## İşleme sırası
 
-Gürültü azaltma → keskinleştirme/doku → (maske ağırlıkları) → beyaz dengesi → puslanmayı gider → pozlama →
+Akıllı silme (kaynak görüntüde) → gürültü azaltma → keskinleştirme/doku → (maske ağırlıkları) → beyaz dengesi → puslanmayı gider → pozlama →
 vurgular/gölgeler/beyazlar/siyahlar → kontrast → netlik → ton eğrisi → HSL → renk derecelendirme →
 canlılık/doygunluk → vinyet → gren. Düzenlemeler tahribatsızdır; orijinal dosya hiç değiştirilmez.
 

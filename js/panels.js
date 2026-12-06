@@ -1,4 +1,4 @@
-// Düzenleme panelleri: Işık, Renk, Efektler, Ayrıntı, Eğri, Kırp, Maskeler, Hazır Ayarlar
+// Düzenleme panelleri: Öneriler, Akıllı Sil, Işık, Renk, Efektler, Ayrıntı, Eğri, Kırp, Maskeler, Hazır Ayarlar
 import { el, slider, segmented, toggle, icon, toast, prompt, confirmSheet } from './ui.js';
 import { HSL_BANDS, PRESETS, applyPreset, lerpSettings, adjustmentsOnly, clone, defaultSettings } from './settings.js';
 import { makeInterpolator, IDENTITY } from './curve.js';
@@ -16,7 +16,9 @@ function S(ed, label, pick, key, extra = {}) {
 }
 
 export const TOOLS = [
+  { id: 'suggest', label: 'Öneriler', icon: 'suggest' },
   { id: 'presets', label: 'Hazır Ayarlar', icon: 'presets' },
+  { id: 'remove', label: 'Akıllı Sil', icon: 'heal' },
   { id: 'crop', label: 'Kırp', icon: 'crop' },
   { id: 'masks', label: 'Maskeleme', icon: 'masks' },
   { id: 'auto', label: 'Otomatik', icon: 'auto' },
@@ -40,11 +42,12 @@ export function toolChanged(id, s) {
   if (keys) return keys.some(k => JSON.stringify(s[k]) !== JSON.stringify(d[k]));
   if (id === 'crop') return JSON.stringify(s.geo) !== JSON.stringify(d.geo);
   if (id === 'masks') return s.masks.length > 0;
+  if (id === 'remove') return (s.removals || []).length > 0;
   return false;
 }
 
 export function buildPanel(ed, id) {
-  const fn = { light, color, effects, detail, curve, crop, masks, presets }[id];
+  const fn = { light, color, effects, detail, curve, crop, masks, presets, suggest, remove }[id];
   return fn ? fn(ed) : null;
 }
 
@@ -376,15 +379,23 @@ function presets(ed) {
   inner.append(el('div', { class: 'chips' }, ...cats.map(c => el('button', {
     class: 'chip' + (c === cat ? ' on' : ''), onclick: () => { ed.ui.presetCat = c; ed.refreshPanel(); },
   }, c))));
-  const grid = el('div', { class: 'presets' });
-  const items = all.filter(p => p.cat === cat);
+  presetGrid(ed, all.filter(p => p.cat === cat), inner);
+  if (cat === 'Kullanıcı') inner.append(el('p', { style: { color: 'var(--muted)', fontSize: '12px' } }, 'Silmek için hazır ayara basılı tutun.'));
+  wrap.append(inner);
+  return wrap;
+}
+
+// Hazır ayar / öneri ızgarası: canlı küçük resimler + miktar kaydırıcısı
+function presetGrid(ed, items, inner, showDesc = false) {
+  const grid = el('div', { class: 'presets' + (showDesc ? ' wide' : '') });
   const ps = ed.presetState;
   const thumbs = [];
   for (const p of items) {
     const cv = el('canvas', { width: 1, height: 1 });
-    const item = el('button', { class: 'preset' + (ps && ps.name === p.name && ps.cat === p.cat ? ' on' : '') }, cv, el('span', {}, p.name));
+    const item = el('button', { class: 'preset' + (ps && ps.name === p.name && ps.cat === p.cat ? ' on' : '') },
+      cv, el('span', { class: 'pname' }, p.name), showDesc && p.desc ? el('span', { class: 'pdesc' }, p.desc) : null);
     item.addEventListener('click', () => {
-      const base = ps && ed.presetState ? ed.presetState.base : clone(ed.s);
+      const base = ed.presetState ? ed.presetState.base : clone(ed.s);
       ed.presetState = { base, target: applyPreset(base, p.s), name: p.name, cat: p.cat, amount: 100 };
       ed.s = clone(ed.presetState.target);
       ed.update(); ed.commit(); ed.refreshPanel();
@@ -401,16 +412,75 @@ function presets(ed) {
     grid.append(item);
     thumbs.push([cv, p]);
   }
-  if (ed.presetState) {
+  if (ps && items.some(p => p.cat === ps.cat)) {
     inner.append(slider({
-      label: `Miktar · ${ed.presetState.name}`, min: 0, max: 200, step: 1, def: 100,
+      label: `Miktar · ${ps.name}`, min: 0, max: 200, step: 1, def: 100,
       get: () => ed.presetState.amount, set: (v) => { ed.presetState.amount = v; ed.s = lerpSettings(ed.presetState.base, ed.presetState.target, v / 100); },
       onInput: () => ed.update(), onCommit: () => ed.commit(), format: v => Math.round(v) + '%',
     }));
   }
   inner.append(grid);
-  if (cat === 'Kullanıcı') inner.append(el('p', { style: { color: 'var(--muted)', fontSize: '12px' } }, 'Silmek için hazır ayara basılı tutun.'));
-  wrap.append(inner);
   requestAnimationFrame(() => ed.renderPresetThumbs(thumbs));
+}
+
+/* ---------------- ÖNERİLER ---------------- */
+const BAND_HUES = [0, 30, 55, 120, 180, 225, 275, 315];
+function suggest(ed) {
+  const an = ed.getAnalysis();
+  const wrap = el('div', {});
+  const applyAll = () => {
+    for (const f of an.fixes) ed.s[f.key] = f.value;
+    ed.presetState = null; ed.update(); ed.commit(); ed.refreshPanel();
+    toast('Önerilen düzeltmeler uygulandı');
+  };
+  wrap.append(head('Akıllı öneriler', an.fixes.length ? el('button', { class: 'btn primary', onclick: applyAll }, icon('auto'), 'Tümünü uygula') : null));
+  const inner = el('div', { class: 'panel-inner' });
+
+  // Analiz kartı
+  const card = el('div', { class: 'insights' });
+  for (const it of an.insights) {
+    card.append(el('div', { class: 'insight ' + it.tone },
+      el('span', { class: 'idot' }), el('span', { class: 'ilbl' }, it.label),
+      el('span', { class: 'ival' }, it.swatches ? it.swatches.map(i => el('i', { class: 'isw', style: { background: hueCss(BAND_HUES[i], 80, 52) } })) : null, it.value)));
+  }
+  inner.append(el('div', { class: 'section-title' }, 'Fotoğraf analizi'), card);
+
+  // Hızlı düzeltmeler
+  inner.append(el('div', { class: 'section-title' }, 'Önerilen düzeltmeler'));
+  if (!an.fixes.length) inner.append(el('p', { class: 'muted-note' }, 'Pozlama, kontrast ve renk dengesi zaten iyi görünüyor. Aşağıdaki görünümleri deneyebilirsiniz.'));
+  const d = defaultSettings();
+  const list = el('div', { class: 'fixes' });
+  for (const f of an.fixes) {
+    const applied = Math.abs((ed.s[f.key] ?? 0) - f.value) < 1e-6;
+    const val = (f.value > 0 ? '+' : '') + (f.key === 'exposure' ? f.value.toFixed(2) : f.value) + (f.unit || '');
+    list.append(el('button', {
+      class: 'fix' + (applied ? ' on' : ''),
+      onclick: () => {
+        ed.s[f.key] = applied ? d[f.key] : f.value;
+        ed.presetState = null; ed.update(); ed.commit(); ed.refreshPanel();
+      },
+    }, el('span', { class: 'fx-main' }, el('b', {}, f.label), el('span', { class: 'fx-val' }, val)),
+      el('span', { class: 'fx-why' }, f.reason), el('span', { class: 'fx-check' }, applied ? '✓' : '+')));
+  }
+  inner.append(list);
+
+  inner.append(el('div', { class: 'section-title' }, 'Bu fotoğraf için görünümler'));
+  presetGrid(ed, an.looks.map(l => ({ ...l, cat: 'Öneri' })), inner, true);
+  wrap.append(inner);
+  return wrap;
+}
+
+/* ---------------- AKILLI SİLME ---------------- */
+function remove(ed) {
+  const n = ed.s.removals.length;
+  const wrap = el('div', {});
+  wrap.append(head('Akıllı silme', n ? resetBtn(() => { ed.s.removals = []; ed.update(); ed.commit(); ed.refreshPanel(); }) : null));
+  const inner = el('div', { class: 'panel-inner' });
+  inner.append(
+    el('p', { class: 'muted-note' }, 'Kaldırmak istediğiniz nesnenin, lekenin veya kişinin üzerini parmağınızla boyayın. Alan, çevresindeki doku ve renklerle otomatik doldurulur. Yakınlaştırmak için iki parmak kullanın.'),
+    slider({ label: 'Fırça boyutu', min: 6, max: 120, step: 1, def: 28, get: () => ed.ui.brush ?? 28, set: (v) => { ed.ui.brush = v; }, onInput: () => ed.showBrushPreview(), onCommit: () => ed.hideBrushPreview() }),
+    el('div', { class: 'toggle-row' }, el('span', { style: { color: 'var(--muted)' } }, n ? `${n} silme işlemi uygulandı` : 'Henüz silme yok'),
+      n ? el('button', { class: 'btn', onclick: () => { ed.s.removals.pop(); ed.update(); ed.commit(); ed.refreshPanel(); } }, icon('reset'), 'Sonuncuyu kaldır') : null));
+  wrap.append(inner);
   return wrap;
 }

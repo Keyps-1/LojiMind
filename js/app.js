@@ -6,6 +6,8 @@ import { TOOLS, buildPanel, toolChanged } from './panels.js';
 import { createCrop } from './crop.js';
 import { createMaskOverlay } from './masks.js';
 import { el, icon, toast, openSheet, menuItem, busy, confirmSheet, slider, segmented } from './ui.js';
+import { applyRemovals, displayToSource, copyCanvas } from './heal.js';
+import { analyzeImage } from './analyze.js';
 
 const $ = (id) => document.getElementById(id);
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
@@ -106,7 +108,7 @@ const lib = {
       for (const id of ids) {
         const r = await db.get(id);
         const base = defaultSettings();
-        base.geo = r.settings.geo; base.masks = r.settings.masks;
+        base.geo = r.settings.geo; base.masks = r.settings.masks; base.removals = r.settings.removals || [];
         r.settings = kind === 'paste' ? deepMerge(base, clone(clip)) : defaultSettings();
         r.edited = isEdited(r.settings);
         r.thumb = await editor.renderThumb(r);
@@ -167,10 +169,10 @@ const editor = {
       const maxTex = this.renderer.maxTex;
       const pmax = Math.min(maxTex, 2048);
       this.preview = Math.max(bmp.width, bmp.height) > pmax ? downscale(bmp, pmax) : downscale(bmp, Math.max(bmp.width, bmp.height));
-      this.renderer.setImage(this.preview);
-      this.blur = this.renderer.blurCanvas;
-      this.small = downscale(this.preview, 200);
-      this.thumbRenderer.setImage(this.small, this.blur);
+      this.healCanvas = null; this.healApplied = []; this.healKey = '[]'; this._healPending = null;
+      this._healChain = Promise.resolve();
+      this._an = null;
+      this.setSource(this.preview);
       this.s = deepMerge(defaultSettings(), clone(rec.settings || {}));
       this.history = [JSON.stringify(this.s)]; this.hIndex = 0;
       this.ui = { colorTab: 'basic', hslBand: 0, gradeKey: 'shadows', curveCh: 'rgb', maskSel: 0 };
@@ -178,13 +180,127 @@ const editor = {
       this.resetZoom();
       showView('editor');
       history.pushState({ editor: true }, '');
-      this.setTool('light');
+      this.tool = null;
+      this.setTool(rec.edited ? 'light' : 'suggest');
       this.updateUndo();
       this.renderNow();
     } catch (e) {
       console.error(e);
       toast('Fotoğraf açılamadı');
     } finally { busy(false); }
+  },
+
+  // İşlenecek kaynak görüntüyü (orijinal ya da silme uygulanmış) GPU'ya yükler
+  setSource(src) {
+    this.renderer.setImage(src);
+    this.blur = this.renderer.blurCanvas;
+    this.small = downscale(src, 200);
+    this.thumbRenderer.setImage(this.small, this.blur);
+  },
+
+  /* ---------- akıllı silme ---------- */
+  syncHeal() {
+    const key = JSON.stringify(this.s.removals || []);
+    if (key === this.healKey || key === this._healPending) return;
+    this._healPending = key;
+    this._healChain = this._healChain.then(() => this._doHeal()).catch((e) => {
+      console.error(e);
+      this.healCanvas = null; this.healApplied = []; this.healKey = null; this._healPending = null;
+      $('hintTag').classList.add('hidden');
+      toast('Silme işlemi başarısız oldu');
+    });
+  },
+
+  async _doHeal() {
+    const target = clone(this.s.removals || []);
+    const key = JSON.stringify(target);
+    if (key === this.healKey || !this.record) return;
+    const recId = this.record.id;
+    const applied = this.healApplied || [];
+    let base = null, start = 0;
+    if (target.length) {
+      if (this.healCanvas && applied.length <= target.length && JSON.stringify(target.slice(0, applied.length)) === JSON.stringify(applied)) {
+        base = this.healCanvas; start = applied.length;
+      } else base = copyCanvas(this.preview);
+      if (target.length > start) {
+        const hint = $('hintTag');
+        hint.textContent = 'Siliniyor…'; hint.classList.remove('hidden');
+        await applyRemovals(base, target.slice(start));
+        hint.classList.add('hidden');
+      }
+    }
+    if (!this.record || this.record.id !== recId) return;
+    this.healCanvas = base; this.healApplied = target; this.healKey = key;
+    if (this._healPending === key) this._healPending = null;
+    this.setSource(base || this.preview);
+    this.clearBrush();
+    this.renderNow();
+    if (this.tool === 'suggest' || this.tool === 'presets') this.refreshPanel();
+  },
+
+  getAnalysis() {
+    if (!this._an || this._anKey !== this.healKey) {
+      const ctx = this.small.getContext('2d', { willReadFrequently: true });
+      this._an = analyzeImage(ctx.getImageData(0, 0, this.small.width, this.small.height));
+      this._anKey = this.healKey;
+    }
+    return this._an;
+  },
+
+  /* ---------- fırça ---------- */
+  brushLayout() {
+    const bl = $('brushLayer');
+    const c = this.canvas;
+    Object.assign(bl.style, { left: c.offsetLeft + 'px', top: c.offsetTop + 'px', width: c.offsetWidth + 'px', height: c.offsetHeight + 'px' });
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.round(c.offsetWidth * dpr), h = Math.round(c.offsetHeight * dpr);
+    if (bl.width !== w || bl.height !== h) { bl.width = w; bl.height = h; this.drawStroke(); }
+  },
+  clearBrush() { const bl = $('brushLayer'); bl.getContext('2d').clearRect(0, 0, bl.width, bl.height); this.stroke = null; },
+  drawStroke(preview) {
+    const bl = $('brushLayer');
+    const ctx = bl.getContext('2d');
+    ctx.clearRect(0, 0, bl.width, bl.height);
+    const st = this.stroke || preview;
+    if (!st) return;
+    ctx.save();
+    ctx.globalAlpha = 0.55;
+    ctx.strokeStyle = ctx.fillStyle = '#ff3b5c';
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    const r = st.r * bl.width;
+    ctx.lineWidth = r * 2;
+    const P = st.pts.map(([u, v]) => [u * bl.width, v * bl.height]);
+    ctx.beginPath();
+    if (P.length === 1) { ctx.arc(P[0][0], P[0][1], r, 0, Math.PI * 2); ctx.fill(); }
+    else { ctx.moveTo(P[0][0], P[0][1]); for (const [x, y] of P.slice(1)) ctx.lineTo(x, y); ctx.stroke(); }
+    ctx.restore();
+  },
+  brushUV() { const rect = this.canvas.getBoundingClientRect(); return (this.ui.brush ?? 28) / rect.width; },
+  showBrushPreview() { this.brushLayout(); this.drawStroke({ pts: [[0.5, 0.5]], r: this.brushUV() }); },
+  hideBrushPreview() { setTimeout(() => { if (!this.stroke) this.clearBrush(); }, 600); },
+  strokePoint(e) {
+    const rect = this.canvas.getBoundingClientRect();
+    return [(e.clientX - rect.left) / rect.width, (e.clientY - rect.top) / rect.height];
+  },
+  finishStroke() {
+    const st = this.stroke;
+    if (!st) return;
+    const W = this.renderer.srcW, H = this.renderer.srcH;
+    let sc = 1;
+    const pts = [];
+    let last = null;
+    for (const [u, v] of st.pts) {
+      if (last && Math.hypot(u - last[0], v - last[1]) < st.r * 0.35) continue;
+      const [x, y, s] = displayToSource(u, v, this.s, W, H);
+      sc = s; last = [u, v];
+      pts.push([Math.round(x * 1e5) / 1e5, Math.round(y * 1e5) / 1e5]);
+    }
+    // yarıçap: çıktı tuvali pikseli -> kaynak pikseli -> uzun kenara göre normalize
+    const r = st.r * this.canvas.width / sc / Math.max(W, H);
+    this.s.removals.push({ pts, r: Math.round(r * 1e5) / 1e5 });
+    this.commit();
+    this.refreshPanel();
+    this.renderNow();
   },
 
   async close(fromPop = false) {
@@ -201,6 +317,7 @@ const editor = {
   async save(withThumb) {
     if (!this.record) return;
     const r = this.record;
+    if (withThumb) { try { await this._healChain; } catch { /* yoksay */ } }
     r.settings = clone(this.s);
     r.edited = isEdited(this.s);
     if (withThumb) r.thumb = await this.renderThumb(r, true);
@@ -214,9 +331,10 @@ const editor = {
       const bmp = await decode(rec.blob);
       const small = downscale(bmp, 480);
       if (bmp.close) bmp.close();
+      await applyRemovals(small, (rec.settings || {}).removals);
       rnd.setImage(small);
     } else {
-      rnd.setImage(downscale(this.preview, 480), this.blur);
+      rnd.setImage(downscale(this.healCanvas || this.preview, 480), this.blur);
     }
     rnd.render(rec.settings || this.s);
     const blob = await canvasToBlob(this.thumbCanvas, 'image/jpeg', 0.85);
@@ -232,6 +350,7 @@ const editor = {
 
   renderNow() {
     if (!this.record) return;
+    this.syncHeal();
     const cropMode = this.tool === 'crop';
     const showMask = this.tool === 'masks' && this.ui.maskShow && this.s.masks.length ? (this.ui.maskSel ?? 0) : -1;
     this.renderer.render(this.s, { ignoreCrop: cropMode, bypass: this.before, showMask });
@@ -243,6 +362,7 @@ const editor = {
   relayout() {
     if (this.tool === 'crop') this.crop.layout();
     if (this.tool === 'masks') this.maskUI.draw();
+    if (this.tool === 'remove') this.brushLayout();
   },
 
   computeHistogram() {
@@ -329,13 +449,15 @@ const editor = {
   setTool(id) {
     if (id === 'auto') { this.auto(); return; }
     if (this.tool === id && id !== 'light') { id = null; }
-    if (this.tool === 'presets' && id !== 'presets') this.presetState = null;
+    if (this.tool !== id) this.presetState = null;
     this.tool = id;
     this.onHistogram = null;
     if (id === 'crop') this.resetZoom();
     $('viewport').classList.toggle('cropping', id === 'crop');
     this.crop.show(id === 'crop');
     this.maskUI.show(id === 'masks');
+    $('brushLayer').classList.toggle('hidden', id !== 'remove');
+    if (id !== 'remove') this.clearBrush();
     $('hintTag').classList.add('hidden');
     this.markTools();
     this.refreshPanel();
@@ -369,13 +491,13 @@ const editor = {
     const src = this.thumbCanvas;
     let i = 0;
     const step = () => {
-      if (!this.record || this.tool !== 'presets') return;
+      if (!this.record || (this.tool !== 'presets' && this.tool !== 'suggest')) return;
       const t0 = performance.now();
       while (i < list.length && performance.now() - t0 < 24) {
         const [cv, p] = list[i++];
         if (!cv.isConnected) continue;
         const st = deepMerge(defaultSettings(), clone(p.s));
-        st.geo = clone(this.s.geo); st.masks = clone(this.s.masks);
+        st.geo = clone(this.s.geo); st.masks = clone(this.s.masks); st.removals = this.s.removals;
         this.thumbRenderer.render(st);
         cv.width = src.width; cv.height = src.height;
         cv.getContext('2d').drawImage(src, 0, 0);
@@ -418,7 +540,7 @@ const editor = {
         menuItem('paste', 'Ayarları yapıştır', () => {
           close();
           if (!this.clipboard) { toast('Kopyalanmış ayar yok'); return; }
-          const base = defaultSettings(); base.geo = this.s.geo; base.masks = this.s.masks;
+          const base = defaultSettings(); base.geo = this.s.geo; base.masks = this.s.masks; base.removals = this.s.removals;
           this.s = deepMerge(base, clone(this.clipboard));
           this.update(); this.commit(); this.refreshPanel(); toast('Ayarlar yapıştırıldı');
         }),
@@ -493,8 +615,15 @@ const editor = {
       scale *= texScale;
       const area = fw * fh * scale * scale;
       if (area > 16.7e6) scale *= Math.sqrt(16.7e6 / area);
+      const removals = this.s.removals || [];
+      const srcArea = this.bitmap.width * this.bitmap.height * scale * scale;
+      if (removals.length && srcArea > 16.7e6) scale *= Math.sqrt(16.7e6 / srcArea);
       const srcW = Math.round(this.bitmap.width * scale), srcH = Math.round(this.bitmap.height * scale);
-      const src = scale >= 0.999 ? this.bitmap : downscale(this.bitmap, Math.max(srcW, srcH));
+      let src = scale >= 0.999 ? this.bitmap : downscale(this.bitmap, Math.max(srcW, srcH));
+      if (removals.length) {
+        if (src === this.bitmap) src = copyCanvas(this.bitmap);
+        await applyRemovals(src, removals);
+      }
       rnd.setImage(src, this.blur);
       rnd.render(this.s, {});
       const type = opt.fmt === 'png' ? 'image/png' : 'image/jpeg';
@@ -548,6 +677,16 @@ const editor = {
       if (this.tool === 'crop') return;
       pts.set(e.pointerId, local(e));
       vp.setPointerCapture(e.pointerId);
+      if (this.tool === 'remove') {
+        if (pts.size === 1) {
+          this.brushLayout();
+          this.stroke = { pts: [this.strokePoint(e)], r: this.brushUV() };
+          this.drawStroke();
+          return;
+        }
+        // ikinci parmak: çizimi iptal et, yakınlaştırmaya geç
+        this.clearBrush();
+      }
       if (pts.size === 2) {
         const [a, b] = [...pts.values()];
         pinch = { d: Math.hypot(a[0] - b[0], a[1] - b[1]), cx: (a[0] + b[0]) / 2, cy: (a[1] + b[1]) / 2, z: this.zoom.z, x: this.zoom.x, y: this.zoom.y };
@@ -568,6 +707,12 @@ const editor = {
     vp.addEventListener('pointermove', (e) => {
       if (!pts.has(e.pointerId)) return;
       pts.set(e.pointerId, local(e));
+      if (this.stroke && pts.size === 1) {
+        const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+        for (const ev of (evs.length ? evs : [e])) this.stroke.pts.push(this.strokePoint(ev));
+        this.drawStroke();
+        return;
+      }
       if (pinch && pts.size >= 2) {
         const [a, b] = [...pts.values()];
         const d = Math.hypot(a[0] - b[0], a[1] - b[1]);
@@ -585,6 +730,9 @@ const editor = {
     });
     const up = (e) => {
       pts.delete(e.pointerId);
+      if (this.stroke && pts.size === 0) {
+        if (e.type === 'pointercancel') this.clearBrush(); else this.finishStroke();
+      }
       if (pts.size < 2) pinch = null;
       if (pts.size === 0) pan = null;
     };

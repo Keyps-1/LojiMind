@@ -41,7 +41,10 @@ python3 -m http.server 8080      # veya: npx serve .
 Tarayıcıda **http://localhost:8080** adresini açın (Chrome / Edge / Safari / Firefox).
 Telefon görünümü için geliştirici araçlarında (F12) cihaz modunu açabilirsiniz.
 
-> Dosyayı doğrudan çift tıklayarak (`file://`) açmayın; modüller ve worker'lar bir sunucu gerektirir.
+**Windows:** klasördeki **`baslat.bat`** dosyasına çift tıklayın; Python (`py`) ya da Node.js ile sunucuyu başlatıp tarayıcıyı açar.
+Elle başlatmak için `python3` yerine `py -m http.server 8080` yazın (Windows'ta komutun adı genelde `py`dir).
+
+> `index.html` dosyasını doğrudan çift tıklayarak (`file://`) açmayın; modüller ve worker'lar bir sunucu gerektirir.
 
 ### 2) Telefona kurmak (önerilen: GitHub Pages, ücretsiz HTTPS)
 

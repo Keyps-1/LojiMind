@@ -1,10 +1,10 @@
 // Çevrimdışı çalışma için uygulama kabuğunu önbelleğe alır.
-const CACHE = 'lojimind-foto-v2';
+const CACHE = 'lojimind-foto-v3';
 const ASSETS = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/renderer.js', 'js/settings.js', 'js/panels.js', 'js/crop.js', 'js/masks.js',
   'js/ui.js', 'js/db.js', 'js/curve.js', 'js/color.js',
-  'js/heal.js', 'js/inpaint-worker.js', 'js/analyze.js',
+  'js/heal.js', 'js/inpaint-worker.js', 'js/analyze.js', 'js/ai.js', 'js/ai-worker.js',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-180.png',
 ];
 self.addEventListener('install', (e) => {

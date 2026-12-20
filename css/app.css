@@ -223,3 +223,5 @@ input[type=range]::-moz-range-thumb { width: 20px; height: 20px; border-radius: 
 .presets.wide { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); }
 .preset .pdesc { font-size: 10px; line-height: 1.25; color: var(--muted); opacity: .8; }
 .preset .pname { font-size: 12px; }
+
+.tag.hint { white-space: nowrap; max-width: 94%; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }

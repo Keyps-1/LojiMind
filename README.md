@@ -9,6 +9,7 @@ Tüm işleme WebGL ile cihazın GPU'sunda yapılır; fotoğraflar hiçbir sunucu
 | Bölüm | İçerik |
 |---|---|
 | **Öneriler** | Fotoğraf analizi (parlaklık, kontrast, patlamış vurgular / gömülmüş gölgeler, beyaz dengesi kayması, doygunluk, baskın renkler, sahne algılama: gökyüzü, doğa, ten/portre, düşük ışık, pus, HDR) → gerekçeli **hızlı düzeltmeler** (tek dokunuşla ya da “Tümünü uygula”) ve bu fotoğrafa özel **önerilen görünümler** (Dengeli, Dramatik gökyüzü, Canlı doğa, Doğal portre, Gece aydınlatma, HDR, sinematik, pastel, fotoğrafa göre karıştırılmış S&B) |
+| **Sihirli Sil (YZ)** | Silmek istediğiniz nesneye **dokunun**: yapay zeka (SlimSAM / Segment Anything) nesnenin sınırlarını otomatik bulur; “Ekle / Çıkar” dokunuşlarıyla seçimi düzeltin, “Seçili nesneyi sil”e basın. Boşluk üretken YZ modeli (MI-GAN) ile sahneye uygun şekilde yeniden çizilir; düz yüzeylerde (gökyüzü, duvar) otomatik olarak doku yöntemine geçilir. Modeller cihazda çalışır, fotoğraf hiçbir sunucuya gönderilmez |
 | **Akıllı Sil** | Nesneyi parmakla boyayın; alan çevresindeki doku ve renklerle otomatik doldurulur (çok ölçekli PatchMatch içerik duyarlı doldurma, Web Worker'da). Tahribatsızdır: geri alınabilir ve dışa aktarmada tam çözünürlükte yeniden hesaplanır |
 | **Kütüphane** | Çoklu fotoğraf içe aktarma, düzenlenmiş küçük resimler, toplu seçim → sil / ayarları yapıştır / sıfırla |
 | **Hazır Ayarlar** | 20 yerleşik ayar (Sinematik, Portre, Vintage, Siyah & Beyaz, Doğa, Şehir), canlı önizleme küçük resimleri, **Miktar** kaydırıcısı (%0–200), kendi ayarlarınızı kaydetme |
@@ -27,16 +28,41 @@ Tüm işleme WebGL ile cihazın GPU'sunda yapılır; fotoğraflar hiçbir sunucu
 
 ## Çalıştırma
 
-Derleme adımı yoktur; dosyaları herhangi bir statik sunucuyla yayınlamanız yeterli:
+Derleme adımı yoktur; uygulama düz HTML/CSS/JS dosyalarından oluşur ve herhangi bir statik sunucuyla çalışır.
+
+### 1) Bilgisayarda denemek
 
 ```bash
-python3 -m http.server 8080
-# veya
-npx serve .
+git clone https://github.com/Keyps-1/LojiMind.git
+cd LojiMind
+python3 -m http.server 8080      # veya: npx serve .
 ```
 
-Ardından `http://localhost:8080` adresini açın. Telefona kurmak için siteyi HTTPS üzerinden yayınlayın
-(GitHub Pages, Netlify, Vercel vb.) ve tarayıcı menüsünden **Ana Ekrana Ekle**'yi seçin.
+Tarayıcıda **http://localhost:8080** adresini açın (Chrome / Edge / Safari / Firefox).
+Telefon görünümü için geliştirici araçlarında (F12) cihaz modunu açabilirsiniz.
+
+> Dosyayı doğrudan çift tıklayarak (`file://`) açmayın; modüller ve worker'lar bir sunucu gerektirir.
+
+### 2) Telefona kurmak (önerilen: GitHub Pages, ücretsiz HTTPS)
+
+1. GitHub'da depoya gidin → **Settings → Pages**.
+2. **Source: Deploy from a branch**, dal olarak kodun bulunduğu dalı (ör. `main`) ve klasör olarak **/ (root)** seçip kaydedin.
+3. Birkaç dakika sonra adres hazır olur: **https://keyps-1.github.io/LojiMind/**
+4. Bu adresi telefonda açın:
+   - **iPhone (Safari):** Paylaş ⬆️ → **Ana Ekrana Ekle**
+   - **Android (Chrome):** ⋮ menü → **Uygulamayı yükle / Ana ekrana ekle**
+5. Artık uygulama simgesinden tam ekran açılır ve çevrimdışı çalışır.
+
+Netlify, Vercel veya Cloudflare Pages'e klasörü sürükleyip bırakmak da aynı sonucu verir. Telefonun HTTPS ile açması önemlidir:
+yerel ağdaki `http://192.168.x.x:8080` adresi açılır ama tarayıcılar orada çevrimdışı önbelleğe ve “ana ekrana ekle”ye izin vermez.
+
+### Yapay zeka modelleri hakkında
+
+- “Sihirli seçim” ilk kullanıldığında modeller bir kez indirilir: nesne seçme ~14 MB + doldurma ~28 MB + çalışma zamanı ~15 MB.
+  İlerleme ekranda gösterilir; sonrasında tarayıcı önbelleğinden açılır ve **internet olmadan** çalışır.
+- Kaynaklar: `cdn.jsdelivr.net` (ONNX Runtime Web) ve `huggingface.co` (Xenova/slimsam-77-uniform, andraniksargsyan/migan).
+- İnternet yoksa ya da model yüklenemezse silme işlemi otomatik olarak cihaz içi doku yöntemine geçer.
+- “Yapay zeka ile doldur” anahtarı kapatılırsa hiçbir model indirilmez (fırça + doku yöntemi).
 
 ## Yapı
 
@@ -50,6 +76,7 @@ js/settings.js        Ayar modeli, hazır ayarlar, otomatik ton
 js/analyze.js         Görüntü analizi ve akıllı öneriler
 js/heal.js            Akıllı silme: koordinat dönüşümü, maske, worker yönetimi
 js/inpaint-worker.js  Çok ölçekli PatchMatch içerik duyarlı doldurma
+js/ai.js, ai-worker.js  YZ: SlimSAM nesne seçimi + MI-GAN üretken doldurma (ONNX Runtime Web)
 js/crop.js            Kırpma katmanı
 js/masks.js           Maske katmanı
 js/curve.js           Monoton kübik ton eğrisi → LUT

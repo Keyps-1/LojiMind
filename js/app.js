@@ -1,5 +1,5 @@
 // LojiMind Foto — ana uygulama denetleyicisi
-import { Renderer, downscale, orientedSize } from './renderer.js';
+import { Renderer, downscale, orientedSize, straightenScale } from './renderer.js';
 import { db } from './db.js';
 import { defaultSettings, clone, adjustmentsOnly, deepMerge, isEdited, autoTone } from './settings.js';
 import { TOOLS, buildPanel, toolChanged } from './panels.js';
@@ -7,6 +7,7 @@ import { createCrop } from './crop.js';
 import { createMaskOverlay } from './masks.js';
 import { el, icon, toast, openSheet, menuItem, busy, confirmSheet, slider, segmented } from './ui.js';
 import { applyRemovals, displayToSource, copyCanvas } from './heal.js';
+import { ai } from './ai.js';
 import { analyzeImage } from './analyze.js';
 
 const $ = (id) => document.getElementById(id);
@@ -172,10 +173,11 @@ const editor = {
       this.healCanvas = null; this.healApplied = []; this.healKey = '[]'; this._healPending = null;
       this._healChain = Promise.resolve();
       this._an = null;
+      this.magic = null; this.encKey = null;
       this.setSource(this.preview);
       this.s = deepMerge(defaultSettings(), clone(rec.settings || {}));
       this.history = [JSON.stringify(this.s)]; this.hIndex = 0;
-      this.ui = { colorTab: 'basic', hslBand: 0, gradeKey: 'shadows', curveCh: 'rgb', maskSel: 0 };
+      this.ui = { colorTab: 'basic', hslBand: 0, gradeKey: 'shadows', curveCh: 'rgb', maskSel: 0, removeMode: 'magic', aiFill: localStorage.getItem('lm-aifill') !== '0' };
       this.presetState = null;
       this.resetZoom();
       showView('editor');
@@ -224,8 +226,9 @@ const editor = {
       } else base = copyCanvas(this.preview);
       if (target.length > start) {
         const hint = $('hintTag');
-        hint.textContent = 'Siliniyor…'; hint.classList.remove('hidden');
-        await applyRemovals(base, target.slice(start));
+        hint.textContent = target.slice(start).some(r => r.ai) ? 'Yapay zeka dolduruyor…' : 'Siliniyor…';
+        hint.classList.remove('hidden');
+        await applyRemovals(base, target.slice(start), this.healOpts());
         hint.classList.add('hidden');
       }
     }
@@ -234,6 +237,7 @@ const editor = {
     if (this._healPending === key) this._healPending = null;
     this.setSource(base || this.preview);
     this.clearBrush();
+    if (this.tool === 'remove' && this.ui.removeMode === 'magic') this.drawMagic();
     this.renderNow();
     if (this.tool === 'suggest' || this.tool === 'presets') this.refreshPanel();
   },
@@ -297,7 +301,162 @@ const editor = {
     }
     // yarıçap: çıktı tuvali pikseli -> kaynak pikseli -> uzun kenara göre normalize
     const r = st.r * this.canvas.width / sc / Math.max(W, H);
-    this.s.removals.push({ pts, r: Math.round(r * 1e5) / 1e5 });
+    this.s.removals.push({ pts, r: Math.round(r * 1e5) / 1e5, ai: this.ui.aiFill !== false });
+    this.commit();
+    this.refreshPanel();
+    this.renderNow();
+  },
+
+  /* ---------- yapay zeka: sihirli seçim ---------- */
+  healOpts() {
+    return {
+      ai,
+      onFallback: () => {
+        if (this._fallbackWarned) return;
+        this._fallbackWarned = true;
+        toast('YZ modeli yüklenemedi, doku yöntemiyle dolduruldu');
+      },
+    };
+  },
+
+  aiHint(text) {
+    const h = $('hintTag');
+    if (text) { h.textContent = text; h.classList.remove('hidden'); } else h.classList.add('hidden');
+  },
+
+  initAIProgress() {
+    if (this._aiProg) return;
+    this._aiProg = ai.onProgress((m) => {
+      const pct = m.total ? Math.round(m.loaded / m.total * 100) : 0;
+      const mb = (m.total / 1048576).toFixed(0);
+      this.aiHint(pct >= 100 ? 'Model hazırlanıyor…' : `${m.label} indiriliyor… %${pct} · ${mb} MB`);
+    });
+  },
+
+  // Seçim için görüntüyü (silmeler uygulanmış haliyle) SAM'e bir kez kodlatır
+  async ensureEncoded() {
+    this.initAIProgress();
+    await this._healChain;
+    const key = (this.record && this.record.id) + '|' + this.healKey;
+    if (this.encKey === key) return key;
+    if (!this._encoding || this._encoding.key !== key) {
+      const src = downscale(this.healCanvas || this.preview, 1024);
+      const data = src.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, src.width, src.height);
+      this.aiHint('Yapay zeka görüntüyü inceliyor…');
+      const p = ai.encode(key, data).then(() => { this.encKey = key; return key; }).finally(() => { if (this._encoding && this._encoding.p === p) this._encoding = null; });
+      this._encoding = { key, p };
+    }
+    const k = await this._encoding.p;
+    this.aiHint(null);
+    return k;
+  },
+
+  async magicTap(e) {
+    const [u, v] = this.strokePoint(e);
+    if (u < 0 || v < 0 || u > 1 || v > 1) return;
+    const [x, y] = displayToSource(u, v, this.s, this.renderer.srcW, this.renderer.srcH);
+    if (x < 0 || y < 0 || x > 1 || y > 1) return;
+    const label = this.ui.magicSub === 'minus' ? 0 : 1;
+    if (!this.magic) this.magic = { points: [] };
+    if (label === 0 && !this.magic.points.length) { toast('Önce silinecek nesneye dokunun'); return; }
+    this.magic.points.push({ x, y, label });
+    this.drawMagic();
+    try {
+      const key = await this.ensureEncoded();
+      this.aiHint('Nesne seçiliyor…');
+      const pts = this.magic.points.slice();
+      const r = await ai.segment(key, pts);
+      if (!this.magic || this.magic.points.length !== pts.length) return; // bu arada değişti
+      Object.assign(this.magic, { mask: r.mask, w: r.w, h: r.h, count: r.count });
+      this.aiHint(null);
+      this.drawMagic();
+      this.refreshPanel();
+    } catch (err) {
+      console.error(err);
+      this.aiHint(null);
+      this.magic.points.pop();
+      this.drawMagic();
+      toast('Yapay zeka çalıştırılamadı: ' + err.message);
+    }
+  },
+
+  clearMagic() { this.magic = null; this.drawMagic(); if (this.tool === 'remove') this.refreshPanel(); },
+
+  // Seçim maskesini ekrandaki (döndürülmüş/kırpılmış) görüntünün üzerine çizer
+  drawMagic() {
+    const bl = $('brushLayer');
+    this.brushLayout();
+    const ctx = bl.getContext('2d');
+    ctx.clearRect(0, 0, bl.width, bl.height);
+    const m = this.magic;
+    if (!m) return;
+    if (m.mask) {
+      const W = Math.max(1, bl.width >> 1), H = Math.max(1, bl.height >> 1);
+      const id = new ImageData(W, H);
+      const sw = this.renderer.srcW, sh = this.renderer.srcH;
+      for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+        const [x, y] = displayToSource((i + 0.5) / W, (j + 0.5) / H, this.s, sw, sh);
+        if (x < 0 || y < 0 || x >= 1 || y >= 1) continue;
+        if (m.mask[Math.floor(y * m.h) * m.w + Math.floor(x * m.w)]) {
+          const o = (j * W + i) * 4;
+          id.data[o] = 255; id.data[o + 1] = 40; id.data[o + 2] = 80; id.data[o + 3] = 120;
+        }
+      }
+      const tmp = document.createElement('canvas');
+      tmp.width = W; tmp.height = H;
+      tmp.getContext('2d').putImageData(id, 0, 0);
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(tmp, 0, 0, bl.width, bl.height);
+    }
+    // dokunma noktaları
+    const dpr = window.devicePixelRatio || 1;
+    for (const p of m.points) {
+      const [u, v] = this.sourceToDisplay(p.x, p.y);
+      ctx.beginPath(); ctx.arc(u * bl.width, v * bl.height, 7 * dpr, 0, Math.PI * 2);
+      ctx.fillStyle = p.label ? '#3d8bff' : '#ff5a5f'; ctx.fill();
+      ctx.lineWidth = 2 * dpr; ctx.strokeStyle = '#fff'; ctx.stroke();
+      ctx.fillStyle = '#fff'; ctx.fillRect(u * bl.width - 3.5 * dpr, v * bl.height - 1 * dpr, 7 * dpr, 2 * dpr);
+      if (p.label) ctx.fillRect(u * bl.width - 1 * dpr, v * bl.height - 3.5 * dpr, 2 * dpr, 7 * dpr);
+    }
+  },
+
+  // displayToSource'un tersi (yalnızca nokta işaretçileri için; Newton yerine ızgara araması gereksiz: doğrudan ters eşleme)
+  sourceToDisplay(sx, sy) {
+    const g = this.s.geo;
+    let x = sx, y = sy;
+    if (g.rot === 1) { x = 1 - sy; y = sx; } else if (g.rot === 2) { x = 1 - sx; y = 1 - sy; } else if (g.rot === 3) { x = sy; y = 1 - sx; }
+    if (g.flipH) x = 1 - x;
+    if (g.flipV) y = 1 - y;
+    const [ow, oh] = this.orientedDims();
+    const a = g.angle * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a);
+    const sc = straightenScale(ow, oh, g.angle);
+    const rx = (x - 0.5) * ow * sc, ry = (y - 0.5) * oh * sc;
+    const dx = ca * rx - sa * ry, dy = sa * rx + ca * ry;
+    const ox = dx / ow + 0.5, oy = dy / oh + 0.5;
+    return [(ox - g.crop.x) / g.crop.w, (oy - g.crop.y) / g.crop.h];
+  },
+
+  // Seçimi silme işlemine dönüştürür (maske PNG olarak, kaynak koordinatlarında saklanır)
+  applyMagic() {
+    const m = this.magic;
+    if (!m || !m.mask || !m.count) return;
+    let x0 = m.w, y0 = m.h, x1 = -1, y1 = -1;
+    for (let y = 0; y < m.h; y++) for (let x = 0; x < m.w; x++) if (m.mask[y * m.w + x]) {
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+    }
+    const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+    const c = document.createElement('canvas');
+    c.width = bw; c.height = bh;
+    const id = new ImageData(bw, bh);
+    for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) if (m.mask[(y + y0) * m.w + x + x0]) {
+      const o = (y * bw + x) * 4; id.data[o] = id.data[o + 1] = id.data[o + 2] = id.data[o + 3] = 255;
+    }
+    c.getContext('2d').putImageData(id, 0, 0);
+    this.s.removals.push({
+      type: 'mask', box: [x0 / m.w, y0 / m.h, bw / m.w, bh / m.h].map(v => Math.round(v * 1e5) / 1e5),
+      png: c.toDataURL('image/png'), dil: (this.ui.magicGrow ?? 8) / 1000, ai: this.ui.aiFill !== false,
+    });
+    this.magic = null;
     this.commit();
     this.refreshPanel();
     this.renderNow();
@@ -331,7 +490,7 @@ const editor = {
       const bmp = await decode(rec.blob);
       const small = downscale(bmp, 480);
       if (bmp.close) bmp.close();
-      await applyRemovals(small, (rec.settings || {}).removals);
+      await applyRemovals(small, (rec.settings || {}).removals, this.healOpts());
       rnd.setImage(small);
     } else {
       rnd.setImage(downscale(this.healCanvas || this.preview, 480), this.blur);
@@ -362,7 +521,10 @@ const editor = {
   relayout() {
     if (this.tool === 'crop') this.crop.layout();
     if (this.tool === 'masks') this.maskUI.draw();
-    if (this.tool === 'remove') this.brushLayout();
+    if (this.tool === 'remove') {
+      this.brushLayout();
+      if (this.ui.removeMode === 'magic' && this.magic) this.drawMagic();
+    }
   },
 
   computeHistogram() {
@@ -457,7 +619,8 @@ const editor = {
     this.crop.show(id === 'crop');
     this.maskUI.show(id === 'masks');
     $('brushLayer').classList.toggle('hidden', id !== 'remove');
-    if (id !== 'remove') this.clearBrush();
+    if (id === 'remove' && this.ui.removeMode === 'magic') this.ensureEncoded().catch((e) => { this.aiHint(null); toast('Yapay zeka yüklenemedi: ' + e.message); });
+    if (id !== 'remove') { this.clearBrush(); this.magic = null; }
     $('hintTag').classList.add('hidden');
     this.markTools();
     this.refreshPanel();
@@ -622,7 +785,7 @@ const editor = {
       let src = scale >= 0.999 ? this.bitmap : downscale(this.bitmap, Math.max(srcW, srcH));
       if (removals.length) {
         if (src === this.bitmap) src = copyCanvas(this.bitmap);
-        await applyRemovals(src, removals);
+        await applyRemovals(src, removals, this.healOpts());
       }
       rnd.setImage(src, this.blur);
       rnd.render(this.s, {});
@@ -671,13 +834,16 @@ const editor = {
   bindViewport() {
     const vp = $('viewport');
     const pts = new Map();
-    let pinch = null, pan = null, lastTap = 0;
+    let pinch = null, pan = null, lastTap = 0, tap = null;
     const local = (e) => { const r = vp.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
     vp.addEventListener('pointerdown', (e) => {
       if (this.tool === 'crop') return;
       pts.set(e.pointerId, local(e));
       vp.setPointerCapture(e.pointerId);
-      if (this.tool === 'remove') {
+      const magicMode = this.tool === 'remove' && this.ui.removeMode === 'magic';
+      if (magicMode && pts.size === 1) tap = { x: e.clientX, y: e.clientY, t: Date.now() };
+      else tap = null;
+      if (this.tool === 'remove' && !magicMode) {
         if (pts.size === 1) {
           this.brushLayout();
           this.stroke = { pts: [this.strokePoint(e)], r: this.brushUV() };
@@ -694,7 +860,7 @@ const editor = {
       } else if (pts.size === 1) {
         const [x, y] = local(e);
         const now = Date.now();
-        if (now - lastTap < 300) {
+        if (!magicMode && now - lastTap < 300) {
           const zm = this.zoom;
           if (zm.z > 1) this.resetZoom();
           else { const nz = 2.5; zm.x = x - (x - zm.x) * nz / zm.z; zm.y = y - (y - zm.y) * nz / zm.z; zm.z = nz; this.clampZoom(); this.applyZoom(); }
@@ -733,8 +899,12 @@ const editor = {
       if (this.stroke && pts.size === 0) {
         if (e.type === 'pointercancel') this.clearBrush(); else this.finishStroke();
       }
+      if (tap && pts.size === 0 && e.type === 'pointerup' && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 10 && Date.now() - tap.t < 600) {
+        this.magicTap(e);
+      }
+      if (pts.size > 0) tap = null;
       if (pts.size < 2) pinch = null;
-      if (pts.size === 0) pan = null;
+      if (pts.size === 0) { pan = null; tap = null; }
     };
     vp.addEventListener('pointerup', up);
     vp.addEventListener('pointercancel', up);

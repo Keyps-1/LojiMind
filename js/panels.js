@@ -473,12 +473,38 @@ function suggest(ed) {
 /* ---------------- AKILLI SİLME ---------------- */
 function remove(ed) {
   const n = ed.s.removals.length;
+  const mode = ed.ui.removeMode || 'magic';
   const wrap = el('div', {});
-  wrap.append(head('Akıllı silme', n ? resetBtn(() => { ed.s.removals = []; ed.update(); ed.commit(); ed.refreshPanel(); }) : null));
+  wrap.append(head('Akıllı silme', n ? resetBtn(() => { ed.s.removals = []; ed.magic = null; ed.update(); ed.commit(); ed.refreshPanel(); }) : null));
   const inner = el('div', { class: 'panel-inner' });
+  inner.append(segmented([['magic', '✨ Sihirli seçim (YZ)'], ['brush', 'Fırça']], mode, (k) => {
+    ed.ui.removeMode = k; ed.magic = null; ed.clearBrush(); ed.refreshPanel();
+    if (k === 'magic') ed.ensureEncoded().catch((e) => { ed.aiHint(null); toast('Yapay zeka yüklenemedi: ' + e.message); });
+  }));
+  if (mode === 'magic') {
+    const m = ed.magic;
+    const has = !!(m && m.mask && m.count);
+    inner.append(
+      el('p', { class: 'muted-note' }, has
+        ? 'Seçim kırmızıyla gösteriliyor. Eksik kalan yerlere “Ekle” ile, fazladan seçilen yerlere “Çıkar” ile dokunarak düzeltin.'
+        : 'Silmek istediğiniz nesneye, kişiye ya da yazıya dokunun. Yapay zeka nesnenin sınırlarını otomatik bulur.'),
+      el('div', { class: 'chips' },
+        el('button', { class: 'chip' + (ed.ui.magicSub !== 'minus' ? ' on' : ''), onclick: () => { ed.ui.magicSub = 'plus'; ed.refreshPanel(); } }, '＋ Ekle'),
+        el('button', { class: 'chip' + (ed.ui.magicSub === 'minus' ? ' on' : ''), onclick: () => { ed.ui.magicSub = 'minus'; ed.refreshPanel(); } }, '－ Çıkar'),
+        m && m.points.length ? el('button', { class: 'chip', onclick: () => ed.clearMagic() }, 'Seçimi temizle') : null),
+      slider({ label: 'Kenar payı', min: 0, max: 30, step: 1, def: 8, get: () => ed.ui.magicGrow ?? 8, set: (v) => { ed.ui.magicGrow = v; }, format: v => Math.round(v) }),
+      el('div', { class: 'btnrow' },
+        el('button', { class: 'btn primary', style: { flex: 1, justifyContent: 'center', opacity: has ? 1 : 0.45 }, disabled: !has, onclick: () => ed.applyMagic() }, icon('heal'), 'Seçili nesneyi sil')));
+  } else {
+    inner.append(
+      el('p', { class: 'muted-note' }, 'Kaldırmak istediğiniz nesnenin, lekenin veya kişinin üzerini parmağınızla boyayın. Yakınlaştırmak için iki parmak kullanın.'),
+      slider({ label: 'Fırça boyutu', min: 6, max: 120, step: 1, def: 28, get: () => ed.ui.brush ?? 28, set: (v) => { ed.ui.brush = v; }, onInput: () => ed.showBrushPreview(), onCommit: () => ed.hideBrushPreview() }));
+  }
   inner.append(
-    el('p', { class: 'muted-note' }, 'Kaldırmak istediğiniz nesnenin, lekenin veya kişinin üzerini parmağınızla boyayın. Alan, çevresindeki doku ve renklerle otomatik doldurulur. Yakınlaştırmak için iki parmak kullanın.'),
-    slider({ label: 'Fırça boyutu', min: 6, max: 120, step: 1, def: 28, get: () => ed.ui.brush ?? 28, set: (v) => { ed.ui.brush = v; }, onInput: () => ed.showBrushPreview(), onCommit: () => ed.hideBrushPreview() }),
+    toggle('Yapay zeka ile doldur (üretken)', ed.ui.aiFill !== false, (v) => { ed.ui.aiFill = v; localStorage.setItem('lm-aifill', v ? '1' : '0'); }),
+    el('p', { class: 'muted-note', style: { marginTop: 0 } }, ed.ui.aiFill !== false
+      ? 'Boşluk, sahneyi anlayan bir YZ modeliyle yeniden çizilir. Modeller ilk kullanımda bir kez indirilir (~42 MB), sonra çevrimdışı çalışır.'
+      : 'Boşluk, fotoğrafın başka yerlerinden doku kopyalanarak doldurulur (internet gerekmez).'),
     el('div', { class: 'toggle-row' }, el('span', { style: { color: 'var(--muted)' } }, n ? `${n} silme işlemi uygulandı` : 'Henüz silme yok'),
       n ? el('button', { class: 'btn', onclick: () => { ed.s.removals.pop(); ed.update(); ed.commit(); ed.refreshPanel(); } }, icon('reset'), 'Sonuncuyu kaldır') : null));
   wrap.append(inner);
